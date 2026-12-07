@@ -20,6 +20,7 @@ Puntos clave para un agente de programación (acción inmediata)
 - Credenciales demo: `app/utils/password.py` contiene `DEMO_CREDENTIALS` con `"user": "user"` y `"admin": "admin"` (no `password` como valor literal).
 - Patrón: los endpoints protegidos obtienen header `Authorization: Bearer <token>` y llaman `verify_token(token)` que devuelve {"username": ...} o None.
 - En el código actual, `app/routers/hello.py` no exige `Authorization`: `/api/v1/hello` y `/api/v1/hello/{name}` son públicos. El guardado de autenticación se aplica a `app/routers/users.py`.
+- En `app/routers/users.py`, `get_current_user()` valida el JWT y `require_admin()` comprueba además que el usuario de la BD tenga `role == "ADMIN"`; crear, actualizar y eliminar usuarios usa `require_admin`, mientras que las consultas usan `get_current_user`.
 - `app/routers/auth.py` responde con `PlainTextResponse` en credenciales inválidas (`401`), no con un JSON estándar; si cambias ese comportamiento, también debes ajustar la documentación del contrato.
 
 3) Patrones de datos y conversiones específicas del proyecto
@@ -27,9 +28,10 @@ Puntos clave para un agente de programación (acción inmediata)
   - lectura: `uuid.UUID(bytes=bytes_value)` y retorno como string con `str(uuid_obj)` (función `uuid_to_string`).
   - escritura: UUID generada con `uuid.uuid4().bytes` en la entidad SQLAlchemy.
 - DTOs: `app/schemas.py::UserDto` usa alias de Pydantic (camelCase en la API, snake_case en el modelo) y `model_config = ConfigDict(populate_by_name=True)`.
-  - Ejemplo: `firstName` es alias de `first_name`.
+  - Ejemplo: `firstName` es alias de `first_name`; `AliasChoices` también acepta el nombre snake_case al validar payloads.
 - En `main.py` hay un manejador global de `HTTPException` que devuelve `{timestamp, status, error, message, path}`; los errores no autenticados o de validación seguirán ese formato si no se sobrescribe explícitamente en un router.
-- Las rutas de usuarios convierten modelos a diccionarios con `user_dto_to_dict()` antes de devolver respuestas para mantener `camelCase` sin depender del alias por defecto de FastAPI.
+- Las rutas de usuarios convierten modelos a diccionarios con `user_dto_to_dict()` antes de devolver respuestas y declaran `response_model_by_alias=False` para preservar el nombre de campo camelCase actual sin depender del alias automático de FastAPI.
+- `updateUser` es una actualización parcial aunque use `PUT`: en `app/routers/users.py` solo asigna valores de `user_data` que sean distintos de `None` y actualiza `updated_at`.
 
 4) Acceso a DB y patrones de sesión
 - `app/database.py` exporta `SessionLocal` (sessionmaker). Los routers usan `db = SessionLocal()` y siempre cierran con `finally: db.close()` (no usan la dependencia FastAPI `Depends(get_db)` aunque `get_db()` existe).
@@ -39,6 +41,7 @@ Puntos clave para un agente de programación (acción inmediata)
 - `openapi.yaml` en el root contiene la especificación OpenAPI completa (incluye securitySchemes, ejemplos y servidores con `http://localhost:9080`). Úsalo como referencia para formatos y respuestas esperadas.
 
 6) Workflows importantes (comandos)
+- El proyecto declara `requires-python = ">=3.14"` en `pyproject.toml`; usa ese entorno antes de instalar o ejecutar scripts.
 - Ejecutar servidor localmente (PowerShell):
   - python -m uvicorn main:app --host 0.0.0.0 --port 9080
   - o ejecutar `python main.py` (el script llama a uvicorn en __main__).
@@ -49,7 +52,7 @@ Puntos clave para un agente de programación (acción inmediata)
 - El arranque expuesto por `main.py::run()` usa `host="127.0.0.1"` y `port=9080` por defecto; si cambias el host/puerto, sincroniza la documentación y los tests.
 
 7) Variables de entorno y configuración
-- `app/config.py` define `SECRET_KEY`, `ALGORITHM` (HS256) y `ACCESS_TOKEN_EXPIRE_MINUTES` (15). Cambiar `SECRET_KEY` en producción.
+- `app/config.py` define `SECRET_KEY`, `ALGORITHM` (HS256) y `ACCESS_TOKEN_EXPIRE_MINUTES` (15). `SECRET_KEY` puede sobrescribirse con la variable de entorno `SECRET_KEY`; cambiarlo en producción.
 - DB: hardcode `DATABASE_URL`/path en `app/database.py` a `data/mydatabase.db` — agentes que modifican el esquema deben actualizar `init.sql` también.
 
 8) Contribuir cambios observando convenciones del código
@@ -80,7 +83,7 @@ Snippets útiles
   ```python
   import requests
 
-  resp = requests.post("http://localhost:9080/auth/login", json={"username":"user","password":"password"})
+  resp = requests.post("http://localhost:9080/auth/login", json={"username":"user","password":"user"})
   token = resp.json().get("token")
   print(token)
   ```
@@ -89,7 +92,7 @@ Snippets útiles
 
   ```powershell
   # Login y guardar token en variable (PowerShell)
-  $resp = curl -Method POST -Uri http://localhost:9080/auth/login -Body '{"username":"user","password":"password"}' -Headers @{ 'Content-Type' = 'application/json' }
+  $resp = curl -Method POST -Uri http://localhost:9080/auth/login -Body '{"username":"user","password":"user"}' -Headers @{ 'Content-Type' = 'application/json' }
   $token = ($resp.Content | ConvertFrom-Json).token
 
   # Llamada a endpoint protegido
